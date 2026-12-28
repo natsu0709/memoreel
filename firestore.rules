@@ -1,0 +1,116 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function ownsProfile(pid) {
+      return get(/databases/$(database)/documents/profiles/$(pid)).data.ownerUid == request.auth.uid;
+    }
+    function likesOnly() {
+      return signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy'])
+        && request.resource.data.likedBy.toSet().difference(resource.data.likedBy.toSet()).hasOnly([request.auth.uid])
+        && resource.data.likedBy.toSet().difference(request.resource.data.likedBy.toSet()).hasOnly([request.auth.uid]);
+    }
+
+    // アカウント(1ユーザー最大3つ。ID登録は handles で重複を防ぐ)
+    match /handles/{h} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && h.matches('^[a-z0-9_]{3,15}$')
+        && request.resource.data.keys().hasOnly(['pid', 'ownerUid'])
+        && request.resource.data.ownerUid == request.auth.uid;
+    }
+    match /profiles/{pid} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['ownerUid', 'handle', 'name', 'color', 'bio', 'createdAt'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 16
+        && request.resource.data.bio.size() <= 80
+        && get(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.pid == pid
+        && get(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.ownerUid == request.auth.uid;
+      allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'color', 'bio'])
+        && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 16
+        && request.resource.data.bio.size() <= 80;
+    }
+
+    // 絵日記(1日1ページ=IDは「プロフィールID_日付」。7日前までさかのぼれる)
+    match /entries/{id} {
+      allow read: if signedIn() && (resource == null || resource.data.isPublic == true || resource.data.ownerUid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && ownsProfile(request.resource.data.pid)
+        && id == request.resource.data.pid + '_' + request.resource.data.date
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.dateTs >= request.time.toMillis() - 8 * 86400000
+        && request.resource.data.dateTs <= request.time.toMillis() + 86400000;
+      allow update: if (signedIn() && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['weather', 'text', 'template', 'isPublic', 'media', 'editedAt', 'likedBy'])
+          && request.resource.data.text.size() <= 2000)
+        || (resource.data.isPublic == true && likesOnly());
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /comments/{cid} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.text.size() <= 200 && ownsProfile(request.resource.data.pid);
+        allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      }
+    }
+
+    // スナップ(撮ってすぐ共有)
+    match /snaps/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
+        && ownsProfile(request.resource.data.pid) && request.resource.data.caption.size() <= 80;
+      allow update: if likesOnly();
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /comments/{cid} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.text.size() <= 200 && ownsProfile(request.resource.data.pid);
+        allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      }
+    }
+
+    // 動画の分割データ
+    match /mediaChunks/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.data.size() < 900000;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // 友達(申請→承認)
+    match /friends/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.auth.uid in request.resource.data.ownerUids
+        && request.resource.data.status == 'pending'
+        && request.resource.data.members.size() == 2
+        && request.resource.data.requesterPid in request.resource.data.members
+        && ownsProfile(request.resource.data.requesterPid);
+      allow update: if signedIn() && request.auth.uid in resource.data.ownerUids
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            && request.resource.data.status == 'accepted'
+            && request.auth.uid != resource.data.requesterUid)
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notify'])
+        );
+      allow delete: if signedIn() && request.auth.uid in resource.data.ownerUids;
+    }
+
+    // アプリ内の通知
+    match /notifs/{id} {
+      allow read: if signedIn() && resource.data.toUid == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.text.size() <= 120 && ownsProfile(request.resource.data.fromPid);
+      allow update: if signedIn() && resource.data.toUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if signedIn() && resource.data.toUid == request.auth.uid;
+    }
+  }
+}
