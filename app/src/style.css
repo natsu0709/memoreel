@@ -234,7 +234,7 @@
   .choice-icon { width: 40px; height: 40px; flex-shrink: 0; border: 2px solid var(--edge); border-radius: 8px; display:flex; align-items:center; justify-content:center; }
   .choice-icon svg { width: 22px; height: 22px; fill: none; stroke: var(--edge); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
   label.field-label { display:block; font-size: 12px; font-weight: 700; color: var(--ink-soft); margin-bottom: 6px; }
-  input[type="date"], input[type="text"], textarea, select {
+  input[type="date"], input[type="text"], input[type="email"], input[type="password"], textarea, select {
     width: 100%; font-family: inherit; font-size: 16px; color: var(--ink);
     background: var(--paper-shade); border: 1.5px solid var(--line); border-radius: 6px;
     padding: 9px 10px; margin-bottom: 14px;
